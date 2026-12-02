@@ -20,8 +20,9 @@ Relation to `outlook-calendar`: that skill reads exported or published calendar 
 
 ## Safety Rules
 
-1. **Reading is free.** Listing events, reading mail and saving attachments into a folder the user named need no confirmation.
+1. **Reading is free.** Listing events, reading mail, and saving messages or attachments into a folder the user named need no confirmation.
 2. **Every write needs the user's explicit OK first.** Before running a write command, show what will happen: the action, subject, time, recipients or attendees, and body. Run it only after the user agrees. A "yes" covers that one action only.
+   Exception: `mail-mark` (categories, flags, read state) changes only the user's own mailbox and emails nobody, so the user may authorize it once for a whole workflow (for example "tag every message you archive with WM-archived"). Stay within the categories and flags that authorization names.
 3. **Anything that emails other people needs `-Send`.** Every command that would send an invitation, update, cancellation, response or mail (including `mail-send`) fails with exit 3 unless `-Send` is given, or `-Display` to open it in Outlook for the user to send. Never add `-Send` without that confirmation.
 4. **Recurring items need a scope.** Updating, deleting or responding to a recurring series requires `-Occurrence <start>` (one instance) or `-Series` (all), not both. Ask the user which one when it is not obvious.
 5. **Prefer drafts when unsure.** `mail-draft`, `mail-reply` and `mail-forward` save a draft by default; the user can review it in Outlook, then send it with `mail-send -Id <id> -Send`.
@@ -85,8 +86,10 @@ Outlook stores a single occurrence's subject and location in the series' recurre
 
 | Command | Does | Key options |
 |---------|------|-------------|
-| `mail-list` | Newest first | `-Folder` (`inbox` default, `sent`, `drafts`, `deleted`, `junk`, `outbox`, or a path like `Inbox/Projects`), `-Top` (20), `-Unread`, `-Since`, `-Until` (inclusive), `-From` (sender name contains; external senders also by address), `-Query` (subject or body contains) |
-| `mail-read` | Full message: recipients, body, attachment list | `-Id`, `-SaveAttachments <folder>` (existing files are skipped; `saved` lists Windows paths, convert with `wslpath -u` in WSL) |
+| `mail-list` | Newest first | `-Folder` (`inbox` default, `sent`, `drafts`, `deleted`, `junk`, `outbox`, or a path like `Inbox/Projects`), `-Top` (20), `-Unread`, `-Since`, `-Until` (inclusive; a value with a time is an exact bound), `-From` (sender name contains; external senders also by address), `-Query` (subject or body contains), `-Category` (has all of these), `-ExcludeCategory` (has none of these), `-Flagged` |
+| `mail-read` | Full message: recipients, body, attachment list | `-Id` or `-MessageId`, `-SaveAttachments <folder>` (existing files are skipped; `saved` lists Windows paths, convert with `wslpath -u` in WSL) |
+| `mail-save` | Save the whole message as a file | `-Id` or `-MessageId`, `-SaveTo <folder or file>`, `-Format msg\|mht\|html\|txt` (default `msg`). A folder gets `<yyyyMMdd-HHmm> <subject>.<ext>`; an existing file is never overwritten (exit 3) |
+| `mail-mark` | Change categories, flag or read state | `-Id` or `-MessageId`, `-AddCategories`, `-RemoveCategories`, `-Flag` / `-Unflag` / `-FlagComplete`, `-MarkRead` / `-MarkUnread`. New category names are added to Outlook's category list |
 | `mail-draft` | Save a new draft | `-To`, `-Cc`, `-Bcc`, `-Subject`, `-BodyFile`/`-BodyStdin`, `-Html`, `-Attach`, or `-Display` |
 | `mail-send` | Send a new message, or an existing draft as it is with `-Id` | same as `mail-draft`, or `-Id`; `-Send` (required) or `-Display` |
 | `mail-reply` | Reply (`-All` for reply-all); text goes above the quoted message | `-Id`, `-BodyFile`/`-BodyStdin`, `-Cc`, `-Attach`, `-Send` or `-Display` (default: draft) |
@@ -94,12 +97,18 @@ Outlook stores a single occurrence's subject and location in the series' recurre
 
 - Body files are plain text unless `-Html`. Replies and forwards keep Outlook's formatting and signature.
 - Recipients are resolved against the address book before sending; an unknown name fails with exit 3 and the names that did not resolve.
+- Each message in `mail-list`, `mail-read`, `mail-save` and `mail-mark` output carries: `id`, `messageId`, `kind` (message class), `received`, `from`, `fromEmail`, `to`, `subject`, `unread`, `attachments` (count), `categories` (list), `flag` (`none`, `flagged`, `complete`), `importance`, `conversation`.
 - `fromEmail` is the SMTP address; it is `null` for senders without one (for example disabled accounts).
+- **Track messages by `messageId`, not `id`.** `id` (the Outlook EntryID) changes when the message is moved to another folder; `messageId` (the Internet Message-ID) does not. Commands that take `-Id` also accept `-MessageId`, looked up in `-Folder` (default `inbox`). Drafts and some system messages have no `messageId`.
+- `mail-save` cannot write `.eml`: Outlook's object model has no such format. `.msg` keeps the message complete (headers, body, attachments) and is readable by the read-email skill.
 
 ```bash
 $O mail-list -Unread -Top 10
 $O mail-list -Query "invoice" -Since 2026-11-01
 $O mail-read -Id <id> -SaveAttachments "$HOME/Downloads"
+$O mail-list -Category "To archive" -ExcludeCategory "Archived" -Top 50
+$O mail-save -MessageId "<...@...>" -SaveTo ./raw
+$O mail-mark -MessageId "<...@...>" -AddCategories "Archived"
 $O mail-reply -Id <id> -BodyFile reply.txt                  # draft
 $O mail-send -Id <draft id> -Send                           # after the user approves the draft
 ```

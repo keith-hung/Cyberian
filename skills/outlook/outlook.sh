@@ -39,7 +39,7 @@ for a in "$@"; do
     continue
   fi
   case "${a,,}" in
-    -bodyfile|-saveattachments) convert="one" ;;
+    -bodyfile|-saveattachments|-saveto) convert="one" ;;
     -attach) convert="list" ;;
   esac
   args+=("$a")

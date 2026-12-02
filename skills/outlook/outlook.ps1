@@ -563,6 +563,9 @@ function Get-Folder($ns, [string]$Path) {
   return $f
 }
 
+# PR_INTERNET_MESSAGE_ID: stable across folder moves, unlike EntryID.
+$PropMessageId = 'http://schemas.microsoft.com/mapi/proptag/0x1035001F'
+
 function Mail-Record($m) {
   $r = [ordered]@{
     id       = [string]$m.EntryID
@@ -580,7 +583,20 @@ function Mail-Record($m) {
   try { $r['to'] = [string]$m.To } catch { }
   try { $r['unread'] = [bool]$m.UnRead } catch { }
   try { $r['attachments'] = [int]$m.Attachments.Count } catch { }
+  try { $r['categories'] = @(Split-Categories $m.Categories) } catch { $r['categories'] = @() }
+  try { $r['flag'] = @{ 0 = 'none'; 1 = 'complete'; 2 = 'flagged' }[[int]$m.FlagStatus] } catch { $r['flag'] = $null }
+  try { $r['importance'] = @('low', 'normal', 'high')[[int]$m.Importance] } catch { }
+  try { $r['conversation'] = [string]$m.ConversationTopic } catch { }
+  $r['messageId'] = $null
+  try { $r['messageId'] = [string]$m.PropertyAccessor.GetProperty($PropMessageId) } catch { }
+  if (-not $r['messageId']) { $r['messageId'] = $null }
   return $r
+}
+
+# Outlook joins categories with the locale's list separator.
+function Split-Categories($Value) {
+  if (-not $Value) { return @() }
+  return @(([string]$Value) -split '\s*[,;]\s*' | Where-Object { $_ })
 }
 
 function Cmd-MailList($ns) {
@@ -607,9 +623,23 @@ function Cmd-MailList($ns) {
     $q = Dasl-Quote $Query
     [void]$dasl.Add("(""urn:schemas:httpmail:subject"" LIKE '%$q%' OR ""urn:schemas:httpmail:textdescription"" LIKE '%$q%')")
   }
+  foreach ($c in (Split-List $Category)) {
+    [void]$dasl.Add('"urn:schemas-microsoft-com:office:office#Keywords"' + " = '" + (Dasl-Quote $c) + "'")
+  }
+  # PR_FLAG_STATUS in a restriction can lag behind a flag set moments ago;
+  # PR_TODO_ITEM_FLAGS does not. Narrow with either, then check each item.
+  if ($Flagged) {
+    [void]$dasl.Add('("http://schemas.microsoft.com/mapi/proptag/0x10900003" = 2 OR "http://schemas.microsoft.com/mapi/proptag/0x0E2B0003" = 1)')
+  }
   if ($dasl.Count) { $items = $items.Restrict('@SQL=' + ($dasl.ToArray() -join ' AND ')) }
+  $exclude = @(Split-List $ExcludeCategory)
   $out = New-Object System.Collections.ArrayList
   foreach ($m in $items) {
+    if ($Flagged) { try { if ([int]$m.FlagStatus -ne 2) { continue } } catch { continue } }
+    if ($exclude.Count) {
+      $mine = @(Split-Categories $m.Categories)
+      if (@($exclude | Where-Object { $mine -contains $_ }).Count) { continue }
+    }
     [void]$out.Add((Mail-Record $m))
     if ($out.Count -ge $n) { break }
   }
@@ -617,10 +647,88 @@ function Cmd-MailList($ns) {
 }
 
 function Get-Mail($ns) {
+  if ($MessageId) {
+    if ($Id) { Die 3 'Use either -Id or -MessageId' }
+    $f = Get-Folder $ns $Folder
+    $hit = $f.Items.Restrict('@SQL="' + $PropMessageId + '"' + " = '" + (Dasl-Quote $MessageId) + "'")
+    foreach ($m in $hit) { return $m }
+    Die 3 "No message with -MessageId $MessageId in $($f.FolderPath) (pass -Folder if it was moved)"
+  }
   Need $Id 'Id'
   try { $m = $ns.GetItemFromID($Id) } catch { Die 3 "No item with -Id $Id" }
   if ([int]$m.Class -eq 26) { Die 3 '-Id is a calendar item; use the event commands' }
   return $m
+}
+
+$SaveFormats = @{ msg = 9; mht = 10; html = 5; txt = 0 }
+
+function Safe-Name([string]$s) {
+  foreach ($c in [IO.Path]::GetInvalidFileNameChars()) { $s = $s.Replace([string]$c, '_') }
+  $s = ($s -replace '\s+', ' ').Trim().TrimEnd('.')
+  if ($s.Length -gt 120) { $s = $s.Substring(0, 120) }
+  if (-not $s) { $s = 'message' }
+  return $s
+}
+
+function Cmd-MailSave($ns) {
+  Need $SaveTo 'SaveTo'
+  $fmt = if ($Format) { $Format.ToLower() } else { 'msg' }
+  if (-not $SaveFormats.ContainsKey($fmt)) { Die 3 '-Format must be msg, mht, html or txt' }
+  $m = Get-Mail $ns
+  if (Test-Path -LiteralPath $SaveTo -PathType Container) {
+    $stamp = ''
+    try { $stamp = ([datetime]$m.ReceivedTime).ToString('yyyyMMdd-HHmm') + ' ' } catch { }
+    $dir = (Resolve-Path -LiteralPath $SaveTo).ProviderPath
+    $target = Join-Path $dir ($stamp + (Safe-Name ([string]$m.Subject)) + '.' + $fmt)
+  } else {
+    $parent = Split-Path -Parent $SaveTo
+    if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) { Die 3 "-SaveTo folder not found: $parent" }
+    $target = $SaveTo
+  }
+  if (Test-Path -LiteralPath $target) { Die 3 "File already exists: $target" }
+  # Outlook cannot write .msg (structured storage) to some locations such as
+  # \\wsl.localhost shares, so save locally first and move the file there.
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ('cyberian-outlook-' + [guid]::NewGuid().ToString('N') + '.' + $fmt)
+  try {
+    $m.SaveAs($tmp, $SaveFormats[$fmt])
+    Move-Item -LiteralPath $tmp -Destination $target
+  } finally {
+    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+  }
+  Emit ([ordered]@{ saved = $target; format = $fmt; message = (Mail-Record $m) })
+}
+
+function Cmd-MailMark($ns) {
+  $add = @(Split-List $AddCategories)
+  $remove = @(Split-List $RemoveCategories)
+  $flagOps = @(@($Flag, $Unflag, $FlagComplete) | Where-Object { $_ }).Count
+  if ($flagOps -gt 1) { Die 3 'Use only one of -Flag, -Unflag, -FlagComplete' }
+  if ($MarkRead -and $MarkUnread) { Die 3 'Use either -MarkRead or -MarkUnread' }
+  if (-not ($add.Count -or $remove.Count -or $flagOps -or $MarkRead -or $MarkUnread)) {
+    Die 3 'Nothing to change: pass -AddCategories, -RemoveCategories, -Flag, -Unflag, -FlagComplete, -MarkRead or -MarkUnread'
+  }
+  $m = Get-Mail $ns
+  if ($add.Count -or $remove.Count) {
+    $cats = New-Object System.Collections.ArrayList
+    foreach ($c in (Split-Categories $m.Categories)) {
+      if ($remove -notcontains $c -and -not $cats.Contains($c)) { [void]$cats.Add($c) }
+    }
+    foreach ($c in $add) {
+      if (-not $cats.Contains($c)) { [void]$cats.Add($c) }
+      # Register new names in the master category list so Outlook shows them normally.
+      $known = $null
+      try { $known = $ns.Categories.Item($c) } catch { }
+      if (-not $known) { try { [void]$ns.Categories.Add($c) } catch { } }
+    }
+    $m.Categories = ($cats.ToArray() -join ', ')
+  }
+  if ($Flag) { $m.MarkAsTask(4) }            # olMarkNoDate
+  if ($Unflag) { $m.ClearTaskFlag() }
+  if ($FlagComplete) { $m.FlagStatus = 1 }   # olFlagComplete
+  if ($MarkRead) { $m.UnRead = $false }
+  if ($MarkUnread) { $m.UnRead = $true }
+  $m.Save()
+  Emit ([ordered]@{ action = 'marked'; message = (Mail-Record $m) })
 }
 
 function Cmd-MailRead($ns) {
@@ -756,9 +864,11 @@ function Cmd-Status($app, $ns) {
 $ValueOptions = @('Id', 'Occurrence', 'Start', 'End', 'Subject', 'Location', 'BodyFile',
   'Required', 'Optional', 'RemoveAttendees', 'ShowAs', 'Reminder', 'Categories', 'Response',
   'To', 'Cc', 'Bcc', 'Attach', 'Folder', 'Top', 'Since', 'Until', 'From', 'Query', 'SaveAttachments',
-  'Repeat', 'RepeatUntil', 'RepeatCount')
+  'Repeat', 'RepeatUntil', 'RepeatCount', 'MessageId', 'SaveTo', 'Format', 'Category', 'ExcludeCategory',
+  'AddCategories', 'RemoveCategories')
 $SwitchOptions = @('Series', 'AllDay', 'Html', 'All', 'Send', 'Display', 'Unread',
-  'Details', 'IncludeCancelled', 'NoSync', 'BodyStdin')
+  'Details', 'IncludeCancelled', 'NoSync', 'BodyStdin', 'Flagged', 'Flag', 'Unflag', 'FlagComplete',
+  'MarkRead', 'MarkUnread')
 
 foreach ($n in $ValueOptions) { Set-Variable -Name $n -Value $null -Scope Script }
 foreach ($n in $SwitchOptions) { Set-Variable -Name $n -Value $false -Scope Script }
@@ -787,9 +897,10 @@ function Parse-Arguments([object[]]$Argv) {
 # ---------------------------------------------------------------- main
 
 $Commands = @('status', 'events', 'event', 'event-create', 'event-update', 'event-delete',
-  'event-respond', 'mail-list', 'mail-read', 'mail-draft', 'mail-send', 'mail-reply', 'mail-forward')
+  'event-respond', 'mail-list', 'mail-read', 'mail-save', 'mail-mark', 'mail-draft', 'mail-send', 'mail-reply',
+  'mail-forward')
 $Writes = @('event-create', 'event-update', 'event-delete', 'event-respond',
-  'mail-draft', 'mail-send', 'mail-reply', 'mail-forward')
+  'mail-mark', 'mail-draft', 'mail-send', 'mail-reply', 'mail-forward')
 
 # Release every COM reference before the process exits. References left to
 # DCOM's garbage collection stay open inside Outlook for minutes, and a later
@@ -828,6 +939,8 @@ try {
     'event-respond' { Cmd-EventRespond $ns }
     'mail-list'     { Cmd-MailList $ns }
     'mail-read'     { Cmd-MailRead $ns }
+    'mail-save'     { Cmd-MailSave $ns }
+    'mail-mark'     { Cmd-MailMark $ns }
     'mail-draft'    { Cmd-MailCompose $app $ns $false }
     'mail-send'     { Cmd-MailCompose $app $ns $true }
     'mail-reply'    { Cmd-MailReply $ns $false }
