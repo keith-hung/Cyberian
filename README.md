@@ -36,6 +36,7 @@ Claude 會自動挑選對應的 skill，背後透過各服務的 CLI 或 API 完
 | **wedaka**           | 打卡出勤              | 打卡、clock in/out、出勤                                              |
 | **jira**             | JIRA 操作             | JIRA issue、專案狀態、sprint、custom fields                           |
 | **outlook-calendar** | 行事曆查詢            | 會議、行事曆、schedule                                                |
+| **outlook**          | Outlook 行事曆與信件讀寫（Windows） | 建會議、改行程、回覆邀請、讀信、寄信、回信、轉寄、附件            |
 | **azuredevops**      | Azure DevOps 操作     | PR、pull request、code review、my PRs、Azure DevOps、PR image attachments |
 | **change-password**  | 變更 on-prem AD 密碼（自動選路徑） | 改密碼、change password、AD 密碼、密碼過期、domain password             |
 | **flashback**        | 從本機逐字稿估算專案工時 | 工時回推、time attribution、worklog、花多少時間、how long did I spend  |
@@ -174,6 +175,7 @@ claude plugin install read-email@cyberian-marketplace
 - macOS (amd64/arm64)、Linux (amd64/arm64)、WSL 皆支援
 - 各服務的帳號與存取權限
 - `read-email` 另需 [uv](https://docs.astral.sh/uv/) 與 Python 3.10+
+- `outlook` 僅限 Windows（含 WSL），需安裝傳統版 Outlook；使用者平常改用新版 Outlook 也可以
 
 ---
 
@@ -190,6 +192,7 @@ claude plugin install read-email@cyberian-marketplace
 | change-password  | Path A: PowerShell（ADSI，本機免 OTP，僅 Windows）；Path B: Go CLI（chpw-cli，互動 `-i` 或兩段式，App/SMS OTP，Windows/Mac 皆可） | Path A 隨 skill 附帶，無需下載；Path B 首次觸發自 GitHub Releases 自動下載 |
 | jira             | 第三方 [jira-cli](https://github.com/ankitpokhrel/jira-cli)   | launcher 自動下載並依 `JIRA_*` 初始化設定 |
 | outlook-calendar | 直接讀取 ICS 訂閱（`OUTLOOK_ICS_URLS`）                        | 無 binary，由 skill 邏輯處理              |
+| outlook          | PowerShell 透過傳統版 Outlook COM 操作（僅 Windows・WSL）       | 隨 skill 附帶，無需下載；需安裝傳統版 Outlook |
 | read-email       | 獨立 plugin，Python 解析器                                     | 透過 uv 執行，需 Python 3.10+             |
 
 </details>
