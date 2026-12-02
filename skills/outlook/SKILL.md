@@ -117,7 +117,7 @@ $O mail-send -Id <draft id> -Send                           # after the user app
 
 - If classic Outlook is already running, the script attaches to it.
 - Otherwise it starts it in the background. When the user has switched to the new Outlook app (`UseNewOutlook = 1` under `HKCU\Software\Microsoft\Office\16.0\Outlook\Preferences`), COM activation fails, so the script sets that value to 0 for the moment the classic process is created and restores it to 1 immediately, in a `finally` block. The new Outlook app keeps running and is not affected.
-- A freshly started classic Outlook serves whatever its cache held when it last ran, so before reading the script runs Send/Receive and waits for it to finish (`-NoSync` skips this). After sending, it also waits so the message leaves before the background Outlook exits.
+- A freshly started classic Outlook serves whatever its cache held when it last ran, so before reading the script waits until Outlook has connected to the server (a cold start takes about 5 seconds), runs Send/Receive and waits for it to finish (`-NoSync` skips this). If Outlook cannot connect within 45 seconds, reads fail with exit 2 instead of returning stale data. If classic Outlook was not already open, it runs only for the duration of the command and exits afterwards. After sending, it also waits so the message leaves before the background Outlook exits.
 - Send/Receive only submits the Outbox (messages the user already clicked Send on); the Drafts folder is never sent. Classic Outlook submits its Outbox on connecting anyway, so the script checks the Outbox right after starting Outlook and reports anything there as a warning (see Safety Rules).
 - `status` shows the version, store, whether this run started Outlook and the current `UseNewOutlook` value.
 
@@ -128,6 +128,7 @@ $O mail-send -Id <draft id> -Send                           # after the user app
 | `Cannot start classic Outlook over COM ... 80080005` (exit 2) | Classic Outlook is not installed, or it has never been set up with a profile → install it and sign in once |
 | `useNewOutlook` shows 0 after a run | The run was killed between the two registry writes → set the value back to 1, or turn on the New Outlook toggle in classic Outlook |
 | Warning `Send/Receive ... could not be awaited` | Outlook's interop assembly is missing; data may be a few minutes old → re-run, or open classic Outlook once |
+| Error `Classic Outlook did not connect to the server within 45 s` (exit 2) | No network, VPN down, or the server is slow → retry later; `-NoSync` reads the possibly stale cache |
 | Mail or events look days old | The background Outlook had not synced; re-run without `-NoSync` |
 | A security prompt appears in Outlook | Antivirus status is unknown to Outlook, so it guards address access → the user allows it, or IT registers the antivirus |
 | `This is a recurring series: pass -Occurrence ...` | Choose one instance (`-Occurrence <start>`) or the whole series (`-Series`) |

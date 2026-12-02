@@ -94,6 +94,7 @@ $AttendeeType = @{ 0 = 'organizer'; 1 = 'required'; 2 = 'optional'; 3 = 'resourc
 # ---------------------------------------------------------------- Outlook session
 
 $PrefKey = 'HKCU:\Software\Microsoft\Office\16.0\Outlook\Preferences'
+$ConnectTimeout = 45
 
 function Connect-Outlook {
   $running = [bool](Get-Process OUTLOOK -ErrorAction SilentlyContinue)
@@ -147,7 +148,23 @@ public static class CyberianOutlookSync {
 # Run Send/Receive for all accounts and wait for it to finish. A freshly
 # started classic Outlook otherwise serves whatever its cache held when it
 # last ran, and queued mail may not leave before the process exits.
-function Sync-Outlook($ns, [string]$Why) {
+function Sync-Outlook($ns, [string]$Why, [bool]$Strict = $false) {
+  # A cold-started classic Outlook reports olCachedDisconnected (400) for a few
+  # seconds; Send/Receive started then ends at once without syncing anything.
+  # Wait until it is connected (500-800) or has no Exchange account (0).
+  $mode = -1
+  $deadline = (Get-Date).AddSeconds($ConnectTimeout)
+  while ($true) {
+    try { $mode = [int]$ns.ExchangeConnectionMode } catch { $mode = -1 }
+    if ($mode -eq 0 -or $mode -ge 500) { break }
+    if ((Get-Date) -gt $deadline) {
+      $msg = "Classic Outlook did not connect to the server within $ConnectTimeout s (connection mode $mode)"
+      if ($Strict) { Die 2 ($msg + '; its cache may be stale, so nothing was read. Retry later, or pass -NoSync to read the cache anyway.') }
+      Warn "$msg; Send/Receive ($Why) skipped"
+      return
+    }
+    Start-Sleep -Milliseconds 500
+  }
   try {
     if (-not ('CyberianOutlookSync' -as [type])) {
       $pia = [Reflection.Assembly]::LoadWithPartialName('Microsoft.Office.Interop.Outlook')
@@ -926,7 +943,7 @@ try {
   $ns = $app.GetNamespace('MAPI')
   if ($script:Started) { Check-Outbox $ns }
   if ($script:Started -and -not $NoSync -and $Writes -notcontains $Command -and $Command -ne 'status') {
-    Sync-Outlook $ns 'before reading'
+    Sync-Outlook $ns 'before reading' $true
   }
 
   switch ($Command) {
